@@ -61,7 +61,7 @@ def show_module1():
 
     # SINGLE REVIEW MODE
 
-    if mode == "✍️ Single Review Analysis":
+    if mode == "Single Review Analysis":
         st.subheader("Paste a Single Review")
         st.write("Paste any customer review and get instant AI analysis — no file needed.")
 

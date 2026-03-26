@@ -90,9 +90,9 @@ def show_module3():
         key="refund_mode"
     )
 
-    # ════════════════════════════════════
+
     # SINGLE COMPLAINT MODE
-    # ════════════════════════════════════
+
     if mode == "Single Complaint":
         st.subheader("Single Complaint Decision")
 
@@ -163,9 +163,9 @@ def show_module3():
                 st.write(result['suggested_reply'])
         return
 
-    # ════════════════════════════════════
+
     # BULK FILE ANALYSIS MODE
-    # ════════════════════════════════════
+
     st.subheader("Bulk Complaint Analysis")
     st.write("Upload your complaints file and get AI refund decisions for all complaints at once.")
 

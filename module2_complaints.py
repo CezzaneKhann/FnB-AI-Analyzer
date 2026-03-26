@@ -66,9 +66,9 @@ def show_module2():
         key="complaints_mode"
     )
 
-    # ════════════════════════════════════
+
     # SINGLE COMPLAINT MODE
-    # ════════════════════════════════════
+
     if mode == "Single Complaint Analysis":
         st.subheader("Paste a Single Complaint")
 
@@ -127,10 +127,10 @@ def show_module2():
                 st.write(f"**Summary:** {result['summary']}")
         return
 
-    # ════════════════════════════════════
+
     # BULK FILE ANALYSIS MODE
-    # ════════════════════════════════════
-    st.write("Upload your Complaints Excel file.")
+
+    st.subheader("Upload your Complaints Excel file.")
 
     uploaded_file = st.file_uploader(
         "Upload Complaints Excel File",
@@ -176,7 +176,7 @@ def show_module2():
     if 'complaints_df' in st.session_state:
         df = st.session_state['complaints_df']
 
-        # ── SECTION 1: Overview Metrics ──
+        # SECTION 1: Overview Metrics
         st.subheader("Overview")
         col1, col2, col3, col4 = st.columns(4)
         col1.metric("Total Complaints", f"{len(df):,}")
@@ -184,7 +184,7 @@ def show_module2():
         col3.metric("Avg Refund Per Complaint", f"Rs {df['requested_refund_amount'].mean():,.0f}")
         col4.metric("Highest Refund", f"Rs {df['requested_refund_amount'].max():,.0f}")
 
-        # ── SECTION 2: Category Breakdown ──
+        # SECTION 2: Category Breakdown
         st.subheader("Category Breakdown")
         cat_counts = df['Complaint_Category'].value_counts().reset_index()
         cat_counts.columns = ['Category', 'Count']
@@ -208,7 +208,7 @@ def show_module2():
             )
             st.plotly_chart(fig2, use_container_width=True)
 
-        # ── SECTION 3: Team Escalation Report ──
+        # SECTION 3: Team Escalation Report
         st.subheader("Team Escalation Report")
         st.write("Each team sees only their relevant complaints.")
 
@@ -273,7 +273,7 @@ def show_module2():
                     'requested_refund_amount']].reset_index(drop=True),
                     use_container_width=True)
 
-        # ── SECTION 4: Monthly Trend ──
+        # SECTION 4: Monthly Trend 
         st.subheader("Monthly Complaint Trend")
         df['complaint_created_at'] = pd.to_datetime(
             df['complaint_created_at'], errors='coerce'
@@ -288,7 +288,7 @@ def show_module2():
         )
         st.plotly_chart(fig3, use_container_width=True)
 
-        # ── SECTION 5: Refund Analysis ──
+        # SECTION 5: Refund Analysis
         st.subheader("Refund Analysis by Category")
         refund_by_cat = df.groupby('Complaint_Category')['requested_refund_amount'].agg(
             ['sum', 'mean', 'count']
@@ -296,7 +296,7 @@ def show_module2():
         refund_by_cat.columns = ['Category', 'Total Refund (Rs)', 'Avg Refund (Rs)', 'Count']
         st.dataframe(refund_by_cat, use_container_width=True)
 
-        # ── SECTION 6: AI Analysis ──
+        # SECTION 6: AI Analysis
         st.subheader("AI Deep Analysis")
         st.write("Run AI analysis on complaints to get urgency, team assignment, and action items.")
 
@@ -358,7 +358,7 @@ def show_module2():
             st.subheader("Full AI Analysis Results")
             st.dataframe(results_df, use_container_width=True)
 
-            # Download
+            # To Download
             output = io.BytesIO()
             with pd.ExcelWriter(output, engine='openpyxl') as writer:
                 results_df.to_excel(writer, index=False, sheet_name='Complaints AI Analysis')
