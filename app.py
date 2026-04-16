@@ -1,66 +1,55 @@
 import streamlit as st
 
 st.set_page_config(
-    page_title="FnB AI Intelligence Platform | V2",
+    page_title="F&B AI Intelligence Platform | V2",
     page_icon="assets/logo.png" if False else "🍽️",
     layout="wide",
     initial_sidebar_state="expanded"
 )
 
+with open("assets/style.css") as f:
+    st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
+
 # ── SIDEBAR ──
 with st.sidebar:
-    st.title("FnB AI Platform")
-    st.caption("Built by Testriq QA Lab")
+    st.markdown("<h1 style='color: white;'>F&B AI Platform</h1>", unsafe_allow_html=True)
+    st.caption("Intelligence for Modern F&B Brands")
     st.divider()
 
-    st.subheader("About")
-    st.write("""
-    This platform uses Large Language Models to automate 
-    FnB operations intelligence — from customer review 
-    analysis to AI-powered refund decisions.
+    st.subheader("Quick Guide")
+    st.info("""
+    🚀 **Modern Operations Intelligence**
+    1. Select a module from the top tabs.
+    2. Upload data or paste text.
+    3. Get AI-powered decisions instantly.
     """)
 
     st.divider()
 
-    st.subheader("Modules")
-    st.markdown("""
-    **Module 1 — Reviews & NPS**
-    Analyze customer reviews, calculate NPS score, 
-    identify low rated items and weekly trends.
-    
-    **Module 2 — Complaints Intelligence**
-    Categorize complaints, assign to responsible teams, 
-    and get AI urgency analysis.
-    
-    **Module 3 — Refund Decision Engine**
-    AI reads complaints and customer evidence to 
-    recommend fair refund decisions instantly.
-    """)
+    with st.expander("Module Descriptions"):
+        st.markdown("""
+        **1. Reviews & NPS**
+        Trends, sentiment, and score analysis.
+        
+        **2. Complaints**
+        Auto-categorization & urgency routing.
+        
+        **3. Refund Engine**
+        Vision-verified, policy-driven decisions.
+        """)
 
     st.divider()
-
-    st.subheader("How to Use")
-    st.markdown("""
-    1. Select a module from the tabs above
-    2. Choose Single or Bulk mode
-    3. Upload your Excel file or paste text
-    4. Click Analyze to get AI results
-    5. Download results as Excel
-    """)
-
-    st.divider()
-    st.caption("Powered by Groq + Llama 4 Scout (Vision) + Llama 3.3 70B")
+    st.caption("Powered by Groq · Llama 4 Scout · Llama 3.3")
     st.caption("Version 2.0 | Testriq QA Lab")
-    st.divider()
-    st.caption("🔍 V2 changes: Real image verification via Llama 4 Scout · Deterministic refund policy layer · Latency tracking")
 
 # ── MAIN HEADER ──
-st.title("FnB AI Intelligence Platform")
-st.write(
-    "AI powered operations intelligence for FnB brands — "
-    "analyze reviews, manage complaints, and make smarter refund decisions."
-)
-st.divider()
+st.markdown("<div class='main-header'>FnB AI Intelligence Platform</div>", unsafe_allow_html=True)
+st.markdown("""
+<div style='color: #94a3b8; font-size: 1.1rem; margin-bottom: 2rem;'>
+    End-to-end operations intelligence powered by multimodal LLMs. 
+    Analyze reviews, manage complaints, and make deterministic refund decisions.
+</div>
+""", unsafe_allow_html=True)
 
 # ── TABS ──
 tab1, tab2, tab3 = st.tabs([

@@ -190,30 +190,15 @@ def show_module3():
     st.header("AI Refund Decision Engine")
     st.caption("V2 — Vision-verified · Policy-driven · Explainable")
 
-    col_info1, col_info2, col_info3 = st.columns(3)
-    col_info1.info("🔍 **Step 1:** Llama 4 Scout reads the image")
-    col_info2.info("📋 **Step 2:** Policy engine sets the refund tier")
-    col_info3.info("✍️ **Step 3:** Llama 3.3 writes the reasoning")
-
     st.divider()
 
     mode = st.radio(
         "Choose Mode",
-        ["Single Complaint", "Bulk File Analysis", "📊 Policy Reference Table"],
+        ["Single Complaint", "Bulk File Analysis"],
         horizontal=True,
         key="refund_mode_v2",
     )
 
-    # ── POLICY REFERENCE TABLE ────────────────────────────────────────────────
-    if mode == "📊 Policy Reference Table":
-        st.subheader("Deterministic Refund Policy Table")
-        st.write(
-            "This table is the source of truth for all refund decisions. "
-            "Category + Image Evidence → fixed refund tier. No LLM variance."
-        )
-        df_policy = pd.DataFrame(list_policy_table())
-        st.dataframe(df_policy, use_container_width=True, hide_index=True)
-        return
 
     # ── SINGLE COMPLAINT ──────────────────────────────────────────────────────
     if mode == "Single Complaint":
@@ -284,37 +269,62 @@ def show_module3():
                 if savings > 0 and not result["escalate"]:
                     st.info(f"Savings vs full auto-refund: ₹ {savings:,}")
 
-                # Vision verification result
-                st.subheader("Image Evidence Verification (Llama 4 Scout)")
-                st.markdown(
-                    f"**Verdict:** {emoji} `{verdict}` — *{label}*\n\n"
-                    f"**Vision Analysis:** {result['vision_reasoning']}"
-                )
+                # Main Metrics in Cards
+                st.markdown(f"""
+                <div class="glass-card">
+                    <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <div>
+                            <div style="color: #64748b; font-size: 0.8rem; text-transform: uppercase;">Refund Tier</div>
+                            <div style="font-size: 1.8rem; font-weight: 800;">{tier_emoji} {result['refund_decision']}</div>
+                        </div>
+                        <div>
+                            <div style="color: #64748b; font-size: 0.8rem; text-transform: uppercase;">Recommended</div>
+                            <div style="font-size: 1.8rem; font-weight: 800; color: #00CC96;">₹{result['refund_amount']:,}</div>
+                        </div>
+                        <div>
+                            <div style="color: #64748b; font-size: 0.8rem; text-transform: uppercase;">Confidence</div>
+                            <div style="font-size: 1.8rem; font-weight: 800;">{result['confidence']}</div>
+                        </div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
 
-                # Latency breakdown
-                with st.expander("⏱️ Latency Breakdown"):
-                    lc1, lc2, lc3 = st.columns(3)
-                    lc1.metric("Vision Verification", f"{result['latency_vision_ms']} ms")
-                    lc2.metric("LLM Reasoning", f"{result['latency_llm_ms']} ms")
-                    lc3.metric("Total End-to-End", f"{result['latency_total_ms']} ms")
+                # Reasoning and Reply
+                col_r1, col_r2 = st.columns(2)
+                with col_r1:
+                    st.markdown("<div class='glass-card' style='height: 100%;'>", unsafe_allow_html=True)
+                    st.subheader("🤖 AI Reasoning")
+                    st.write(result["reasoning"])
+                    st.markdown("</div>", unsafe_allow_html=True)
+                
+                with col_r2:
+                    st.markdown("<div class='glass-card' style='height: 100%;'>", unsafe_allow_html=True)
+                    st.subheader("✍️ Suggested Reply")
+                    st.write(result["suggested_reply"])
+                    st.markdown("</div>", unsafe_allow_html=True)
 
-                # Policy decision
-                st.subheader("Policy Decision (Deterministic)")
-                st.code(
-                    f"Rule Applied : {result['policy_applied']}\n"
-                    f"Refund Tier  : {result['refund_decision']}\n"
-                    f"Percentage   : {result['percentage_applied']}%\n"
-                    f"Amount       : ₹{result['refund_amount']:,}",
-                    language="text",
-                )
-                if result["escalate"]:
-                    st.error(f"⚠️ ESCALATED: {result['escalation_reason']}")
+                # Internal Technical Trace (Hidden by default)
+                with st.expander("🛠️ Internal Technical Trace (Audit Log)"):
+                    st.info(f"Policy Rule Applied: `{result['policy_applied']}`")
+                    
+                    tc1, tc2 = st.columns(2)
+                    with tc1:
+                        st.markdown("**Vision Analysis (Llama 4 Scout)**")
+                        st.markdown(f"Verdict: `{verdict}`")
+                        st.write(result["vision_reasoning"])
+                    
+                    with tc2:
+                         st.markdown("**Performance Metrics**")
+                         st.write(f"Vision Latency: `{result['latency_vision_ms']} ms`")
+                         st.write(f"LLM Latency: `{result['latency_llm_ms']} ms`")
+                         st.write(f"Total Latency: `{result['latency_total_ms']} ms`")
+                    
+                    if result["escalate"]:
+                        st.error(f"ESCALATION TRIGGERED: {result['escalation_reason']}")
 
-                # LLM output
-                st.subheader("AI Reasoning")
-                st.write(result["reasoning"])
-                st.subheader("Suggested Reply to Customer")
-                st.write(result["suggested_reply"])
+                    savings = refund_demanded - result["refund_amount"]
+                    if savings > 0 and not result["escalate"]:
+                        st.success(f"Efficiency Gain: ₹{savings:,} saved vs automated full refund.")
 
         return
 
@@ -451,8 +461,7 @@ def show_module3():
             savings = results_df["Refund Demanded (₹)"].sum() - results_df["AI Amount (₹)"].sum()
             c5.metric("Total Savings",  f"₹ {savings:,.0f}")
 
-            avg_latency = results_df["Total Latency (ms)"].mean()
-            st.info(f"⏱️ Average end-to-end latency: **{avg_latency:.0f} ms** per complaint")
+            st.info(f"⚡ Average end-to-end latency: **{avg_latency:.0f} ms** per complaint")
 
             # Vision verdict breakdown
             vc = results_df["Vision Verdict"].value_counts().reset_index()
