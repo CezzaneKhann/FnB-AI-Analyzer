@@ -1,98 +1,221 @@
+"""
+module3_refund.py — F&B AI Analyzer V2
+Refund Decision Engine (upgraded)
+
+V2 Pipeline (per complaint):
+  1. VISION  : Llama 4 Scout (Groq) reads actual image content → evidence verdict
+  2. POLICY  : Deterministic rule table → refund tier + amount (no LLM required)
+  3. LLM     : Llama 3.3 70B → reasoning text + suggested reply only
+  4. LATENCY : End-to-end milliseconds logged per call
+
+Critical bugs fixed vs V1:
+  ✅ Image verification is now real (vision model reads the image, not a text flag)
+  ✅ Refund tier is now deterministic (same category + evidence → always same outcome)
+  ✅ Escalation keywords trigger human review, not auto-refund
+"""
+
+import time
+import json
+import io
+import os
+
 import streamlit as st
 import pandas as pd
 import plotly.express as px
 from groq import Groq
 from dotenv import load_dotenv
-import os
-import io
-import json
-import requests
+
+from vision_verifier import verify_image
+from refund_policy import get_refund_decision, list_policy_table
 
 load_dotenv()
 client = Groq(api_key=os.getenv("GROQ_API_KEY"))
 
-def clean_category(category):
-    category = str(category).strip().upper()
-    if any(x in category for x in ['QUALITY', 'CONTAMIN', 'BURNT', 'STALE', 'COLD', 'UNCOOKED']):
-        return 'Quality Issues'
-    elif any(x in category for x in ['MISSING', 'WRONG']):
-        return 'Missing / Wrong Items'
-    elif any(x in category for x in ['PACKAGING', 'SPILLAGE', 'SPILL']):
-        return 'Packaging / Spillage Issues'
-    elif any(x in category for x in ['QUANTITY']):
-        return 'Quantity Issues'
-    elif any(x in category for x in ['DELAY', 'LATE']):
-        return 'Order Delayed'
-    elif any(x in category for x in ['STOCK']):
-        return 'Out of Stock'
+# ─── Category normaliser (unchanged from V1) ──────────────────────────────────
+def clean_category(category: str) -> str:
+    cat = str(category).strip().upper()
+    if any(x in cat for x in ["QUALITY", "CONTAMIN", "BURNT", "STALE", "COLD", "UNCOOKED"]):
+        return "Quality Issues"
+    elif any(x in cat for x in ["MISSING", "WRONG"]):
+        return "Missing / Wrong Items"
+    elif any(x in cat for x in ["PACKAGING", "SPILLAGE", "SPILL"]):
+        return "Packaging / Spillage Issues"
+    elif "QUANTITY" in cat:
+        return "Quantity Issues"
+    elif any(x in cat for x in ["DELAY", "LATE"]):
+        return "Order Delayed"
+    elif "STOCK" in cat:
+        return "Out of Stock"
     else:
-        return 'Other'
+        return "Other"
 
-def analyze_refund(complaint_text, category, item_names,
-                   refund_demanded, image_url=None):
-    image_context = ""
-    if image_url and str(image_url).startswith('http'):
-        image_context = "Customer has provided an image as evidence."
+
+# ─── V2 Core Analysis Function ────────────────────────────────────────────────
+def analyze_refund_v2(
+    complaint_text: str,
+    category: str,
+    item_names: str,
+    refund_demanded: float,
+    image_url: str | None = None,
+) -> dict:
+    """
+    Full V2 pipeline:  vision → policy → LLM (reasoning only) → result
+    Returns a unified dict with all decision fields + latency_ms.
+    """
+    t0 = time.perf_counter()
+
+    # ── Step 1: Vision verification ───────────────────────────────────────────
+    vision = verify_image(image_url, complaint_text)
+    evidence_verdict  = vision["verdict"]
+    evidence_quality  = vision["evidence_quality"]
+    vision_reasoning  = vision["vision_reasoning"]
+
+    t1 = time.perf_counter()
+
+    # ── Step 2: Deterministic policy lookup ───────────────────────────────────
+    policy = get_refund_decision(
+        category=category,
+        evidence_verdict=evidence_verdict,
+        refund_demanded=refund_demanded,
+        complaint_text=complaint_text,
+    )
+    refund_tier    = policy["refund_tier"]
+    refund_amount  = policy["refund_amount"]
+    pct_applied    = policy["percentage_applied"]
+    policy_key     = policy["policy_key"]
+    escalate       = policy["escalate"]
+    escalation_reason = policy["escalation_reason"]
+
+    # ── Step 3: LLM — reasoning + suggested reply ONLY ───────────────────────
+    # The tier is already decided; we only ask the LLM to explain and reply.
+    if escalate:
+        reasoning = f"Escalated to human review. {escalation_reason}"
+        suggested_reply = (
+            "Thank you for contacting us. Your complaint has been flagged for review "
+            "by our team. A representative will reach you within 24 hours."
+        )
+        llm_confidence = "N/A"
     else:
-        image_context = "No image provided by customer."
-
-    prompt = f"""You are a senior FnB operations manager making refund decisions.
-Analyze this complaint carefully and make a fair refund decision.
+        llm_prompt = f"""You are a senior FnB operations manager writing the explanation for a refund decision that has ALREADY been made by our policy engine.
 
 Complaint: "{complaint_text}"
 Category: {category}
-Items Involved: {item_names}
-Refund Demanded by Customer: Rs {refund_demanded}
-Image Evidence: {image_context}
+Items: {item_names}
+Refund Demanded: ₹{refund_demanded}
+Image Evidence: {vision_reasoning}
+Decision Already Made: {refund_tier} — ₹{refund_amount} ({pct_applied}% of demanded amount)
+Policy Rule Applied: {policy_key}
 
-Return ONLY this JSON with no other text:
+Your task:
+1. Write a 2–3 sentence reasoning that explains WHY this decision was reached, referencing the evidence and category.
+2. Write a professional, empathetic reply to send to the customer (max 3 sentences).
+3. Rate your confidence in the evidence assessment: "High", "Medium", or "Low"
+
+Return ONLY this JSON (no extra text):
 {{
-    "refund_decision": "Full Refund" or "Partial Refund" or "No Refund",
-    "refund_amount": number between 0 and {refund_demanded},
-    "confidence": "High" or "Medium" or "Low",
-    "reasoning": "2-3 sentence explanation of the decision",
-    "evidence_assessment": "one line assessment of complaint credibility",
-    "suggested_reply": "professional reply to send to customer under 3 sentences"
-}}
+    "reasoning": "...",
+    "suggested_reply": "...",
+    "confidence": "High" | "Medium" | "Low"
+}}"""
 
-Decision rules:
-- Full Refund: Contaminated food, foreign object, completely wrong order, food safety risk
-- Partial Refund: Cold food, packaging issue, minor quality issue, partially missing items
-- No Refund: Subjective taste complaint, delivery delay by platform, no credible evidence
-Always be fair but protect the restaurant from fraudulent claims."""
+        try:
+            llm_resp = client.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                messages=[{"role": "user", "content": llm_prompt}],
+                temperature=0,
+                max_tokens=512,
+            )
+            raw = llm_resp.choices[0].message.content.strip()
+            if raw.startswith("```"):
+                raw = raw.split("```")[1]
+                if raw.startswith("json"):
+                    raw = raw[4:]
+                raw = raw.strip()
+            llm_data = json.loads(raw)
+            reasoning       = llm_data.get("reasoning", "See policy decision above.")
+            suggested_reply = llm_data.get("suggested_reply", "We have reviewed your complaint and processed your refund accordingly.")
+            llm_confidence  = llm_data.get("confidence", "Medium")
+        except Exception:
+            reasoning       = f"Policy applied: {policy_key}. Decision is based on complaint category and evidence quality."
+            suggested_reply = "Thank you for reaching out. Your complaint has been reviewed and a decision has been made as per our refund policy."
+            llm_confidence  = "Medium"
 
-    response = client.chat.completions.create(
-        model="llama-3.3-70b-versatile",
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0
-    )
-    try:
-        result = json.loads(response.choices[0].message.content)
-        return result
-    except:
-        return {
-            "refund_decision": "Partial Refund",
-            "refund_amount": round(refund_demanded * 0.5),
-            "confidence": "Low",
-            "reasoning": "Could not fully analyze. Manual review recommended.",
-            "evidence_assessment": "Unable to assess automatically.",
-            "suggested_reply": "Thank you for reaching out. We are reviewing your complaint and will respond shortly."
-        }
+    t2 = time.perf_counter()
 
+    return {
+        # Vision layer output
+        "vision_verdict":       evidence_verdict,
+        "evidence_quality":     evidence_quality,
+        "vision_reasoning":     vision_reasoning,
+
+        # Policy layer output (deterministic)
+        "refund_decision":      refund_tier,
+        "refund_amount":        refund_amount,
+        "percentage_applied":   pct_applied,
+        "policy_applied":       policy_key,
+        "escalate":             escalate,
+        "escalation_reason":    escalation_reason,
+
+        # LLM layer output (reasoning only)
+        "confidence":           llm_confidence,
+        "reasoning":            reasoning,
+        "suggested_reply":      suggested_reply,
+
+        # Latency breakdown
+        "latency_vision_ms":    round((t1 - t0) * 1000),
+        "latency_llm_ms":       round((t2 - t1) * 1000),
+        "latency_total_ms":     round((t2 - t0) * 1000),
+    }
+
+
+# ─── Verdict badge styling ────────────────────────────────────────────────────
+_VERDICT_STYLE = {
+    "SUPPORTS_COMPLAINT": ("✅", "green",  "Image supports the complaint"),
+    "IRRELEVANT":         ("🚫", "red",    "Image is unrelated to the complaint"),
+    "UNCLEAR":            ("⚠️", "orange", "Image is ambiguous / low quality"),
+    "NO_IMAGE":           ("📷", "grey",   "No image provided"),
+    "UNVERIFIABLE":       ("❓", "grey",   "Image could not be accessed"),
+}
+
+_TIER_STYLE = {
+    "Full Refund":    "🟢",
+    "Partial Refund": "🟡",
+    "No Refund":      "🔴",
+    "Escalate":       "🔵",
+}
+
+
+# ─── Streamlit Page ───────────────────────────────────────────────────────────
 def show_module3():
     st.header("AI Refund Decision Engine")
-    st.write("AI analyzes customer complaints and recommends fair refund decisions.")
+    st.caption("V2 — Vision-verified · Policy-driven · Explainable")
+
+    col_info1, col_info2, col_info3 = st.columns(3)
+    col_info1.info("🔍 **Step 1:** Llama 4 Scout reads the image")
+    col_info2.info("📋 **Step 2:** Policy engine sets the refund tier")
+    col_info3.info("✍️ **Step 3:** Llama 3.3 writes the reasoning")
+
+    st.divider()
 
     mode = st.radio(
         "Choose Mode",
-        ["Single Complaint", "Bulk File Analysis"],
+        ["Single Complaint", "Bulk File Analysis", "📊 Policy Reference Table"],
         horizontal=True,
-        key="refund_mode"
+        key="refund_mode_v2",
     )
 
+    # ── POLICY REFERENCE TABLE ────────────────────────────────────────────────
+    if mode == "📊 Policy Reference Table":
+        st.subheader("Deterministic Refund Policy Table")
+        st.write(
+            "This table is the source of truth for all refund decisions. "
+            "Category + Image Evidence → fixed refund tier. No LLM variance."
+        )
+        df_policy = pd.DataFrame(list_policy_table())
+        st.dataframe(df_policy, use_container_width=True, hide_index=True)
+        return
 
-    # SINGLE COMPLAINT MODE
-
+    # ── SINGLE COMPLAINT ──────────────────────────────────────────────────────
     if mode == "Single Complaint":
         st.subheader("Single Complaint Decision")
 
@@ -100,79 +223,109 @@ def show_module3():
             "Customer Complaint",
             placeholder="e.g. My order arrived completely cold and the packaging was broken.",
             height=150,
-            key="refund_complaint"
+            key="refund_complaint_v2",
         )
 
         col1, col2 = st.columns(2)
         with col1:
             category = st.selectbox(
                 "Complaint Category",
-                ["Quality Issues", "Missing / Wrong Items",
-                 "Packaging / Spillage Issues",
-                 "Quantity Issues", "Order Delayed"],
-                key="refund_category"
+                ["Quality Issues", "Missing / Wrong Items", "Packaging / Spillage Issues",
+                 "Quantity Issues", "Order Delayed", "Out of Stock", "Other"],
+                key="refund_category_v2",
             )
             refund_demanded = st.number_input(
-                "Refund Demanded by Customer (Rs)",
+                "Refund Demanded by Customer (₹)",
                 min_value=0, value=500, step=50,
-                key="refund_amount_input"
+                key="refund_amount_v2",
             )
         with col2:
             item_names = st.text_input(
                 "Items Involved",
                 placeholder="e.g. Chicken Burger, Fries",
-                key="refund_items"
+                key="refund_items_v2",
             )
             image_url = st.text_input(
                 "Customer Image URL (if available)",
                 placeholder="https://...",
-                key="refund_image_url"
+                key="refund_image_v2",
             )
 
-        if image_url and str(image_url).startswith('http'):
+        if image_url and str(image_url).startswith("http"):
             try:
                 st.image(image_url, caption="Customer Evidence", width=300)
-            except:
-                st.warning("Could not preview image.")
+            except Exception:
+                st.warning("Could not preview image in browser.")
 
-        if st.button("Get Refund Decision", type="primary", key="single_refund_btn"):
-            if complaint_text.strip() == "":
+        if st.button("Get Refund Decision", type="primary", key="single_refund_btn_v2"):
+            if not complaint_text.strip():
                 st.warning("Please enter a complaint first.")
             else:
-                with st.spinner("Analyzing complaint..."):
-                    result = analyze_refund(
-                        complaint_text, category,
-                        item_names, refund_demanded, image_url
+                with st.spinner("Step 1 of 3: Verifying image evidence with Llama 4 Scout..."):
+                    result = analyze_refund_v2(
+                        complaint_text, category, item_names, refund_demanded, image_url
                     )
 
+                # ── Vision badge ──────────────────────────────────────────────
+                verdict = result["vision_verdict"]
+                emoji, color, label = _VERDICT_STYLE.get(verdict, ("❓", "grey", verdict))
+                tier_emoji = _TIER_STYLE.get(result["refund_decision"], "")
+
                 st.success("Decision Ready")
-                col1, col2, col3 = st.columns(3)
-                col1.metric("Refund Decision", result['refund_decision'])
-                col2.metric("Recommended Amount", f"Rs {result['refund_amount']:,}")
-                col3.metric("AI Confidence", result['confidence'])
 
-                savings = refund_demanded - result['refund_amount']
-                if savings > 0:
-                    st.info(f"Saving vs full auto-refund: Rs {savings:,}")
+                # Main metrics
+                c1, c2, c3, c4 = st.columns(4)
+                c1.metric("Refund Tier", f"{tier_emoji} {result['refund_decision']}")
+                c2.metric("Recommended Amount", f"₹ {result['refund_amount']:,}")
+                c3.metric("AI Confidence", result["confidence"])
+                c4.metric("Total Latency", f"{result['latency_total_ms']} ms")
 
+                savings = refund_demanded - result["refund_amount"]
+                if savings > 0 and not result["escalate"]:
+                    st.info(f"Savings vs full auto-refund: ₹ {savings:,}")
+
+                # Vision verification result
+                st.subheader("Image Evidence Verification (Llama 4 Scout)")
+                st.markdown(
+                    f"**Verdict:** {emoji} `{verdict}` — *{label}*\n\n"
+                    f"**Vision Analysis:** {result['vision_reasoning']}"
+                )
+
+                # Latency breakdown
+                with st.expander("⏱️ Latency Breakdown"):
+                    lc1, lc2, lc3 = st.columns(3)
+                    lc1.metric("Vision Verification", f"{result['latency_vision_ms']} ms")
+                    lc2.metric("LLM Reasoning", f"{result['latency_llm_ms']} ms")
+                    lc3.metric("Total End-to-End", f"{result['latency_total_ms']} ms")
+
+                # Policy decision
+                st.subheader("Policy Decision (Deterministic)")
+                st.code(
+                    f"Rule Applied : {result['policy_applied']}\n"
+                    f"Refund Tier  : {result['refund_decision']}\n"
+                    f"Percentage   : {result['percentage_applied']}%\n"
+                    f"Amount       : ₹{result['refund_amount']:,}",
+                    language="text",
+                )
+                if result["escalate"]:
+                    st.error(f"⚠️ ESCALATED: {result['escalation_reason']}")
+
+                # LLM output
                 st.subheader("AI Reasoning")
-                st.write(result['reasoning'])
-                st.subheader("Evidence Assessment")
-                st.write(result['evidence_assessment'])
+                st.write(result["reasoning"])
                 st.subheader("Suggested Reply to Customer")
-                st.write(result['suggested_reply'])
+                st.write(result["suggested_reply"])
+
         return
 
-
-    # BULK FILE ANALYSIS MODE
-
+    # ── BULK FILE ANALYSIS ────────────────────────────────────────────────────
     st.subheader("Bulk Complaint Analysis")
     st.write("Upload your complaints file and get AI refund decisions for all complaints at once.")
 
     uploaded_file = st.file_uploader(
         "Upload Complaints Excel File",
         type=["xlsx"],
-        key="refund_uploader"
+        key="refund_uploader_v2",
     )
 
     if uploaded_file is not None:
@@ -180,115 +333,150 @@ def show_module3():
         st.success(f"Loaded {len(df_raw):,} complaints!")
 
         with st.expander("Map Your Columns", expanded=True):
-            all_cols = ['-- Select --'] + df_raw.columns.tolist()
+            all_cols = ["-- Select --"] + df_raw.columns.tolist()
             col1, col2 = st.columns(2)
             with col1:
-                map_complaint = st.selectbox("Complaint Text Column", all_cols,
-                    index=all_cols.index('Complaint') if 'Complaint' in all_cols else 0)
-                map_category = st.selectbox("Category Column", all_cols,
-                    index=all_cols.index('Complaint_Category') if 'Complaint_Category' in all_cols else 0)
-                map_item = st.selectbox("Items Column", all_cols,
-                    index=all_cols.index('complaint_item_names') if 'complaint_item_names' in all_cols else 0)
+                map_complaint = st.selectbox(
+                    "Complaint Text Column", all_cols,
+                    index=all_cols.index("Complaint") if "Complaint" in all_cols else 0,
+                    key="rmap_complaint",
+                )
+                map_category = st.selectbox(
+                    "Category Column", all_cols,
+                    index=all_cols.index("Complaint_Category") if "Complaint_Category" in all_cols else 0,
+                    key="rmap_category",
+                )
+                map_item = st.selectbox(
+                    "Items Column", all_cols,
+                    index=all_cols.index("complaint_item_names") if "complaint_item_names" in all_cols else 0,
+                    key="rmap_item",
+                )
             with col2:
-                map_refund = st.selectbox("Refund Amount Column", all_cols,
-                    index=all_cols.index('requested_refund_amount') if 'requested_refund_amount' in all_cols else 0)
-                map_image = st.selectbox("Image URL Column (optional)", all_cols,
-                    index=all_cols.index('Complaint_Media') if 'Complaint_Media' in all_cols else 0)
+                map_refund = st.selectbox(
+                    "Refund Amount Column", all_cols,
+                    index=all_cols.index("requested_refund_amount") if "requested_refund_amount" in all_cols else 0,
+                    key="rmap_refund",
+                )
+                map_image = st.selectbox(
+                    "Image URL Column (optional)", all_cols,
+                    index=all_cols.index("Complaint_Media") if "Complaint_Media" in all_cols else 0,
+                    key="rmap_image",
+                )
 
-            if st.button("Confirm Mapping", key="confirm_refund_mapping"):
+            if st.button("Confirm Mapping", key="confirm_bulk_mapping_v2"):
                 df_mapped = df_raw.rename(columns={
-                    map_complaint: 'Complaint',
-                    map_category: 'Complaint_Category',
-                    map_item: 'complaint_item_names',
-                    map_refund: 'requested_refund_amount',
-                    map_image: 'Complaint_Media'
+                    map_complaint: "Complaint",
+                    map_category:  "Complaint_Category",
+                    map_item:      "complaint_item_names",
+                    map_refund:    "requested_refund_amount",
+                    map_image:     "Complaint_Media",
                 })
-                df_mapped['Complaint_Category'] = df_mapped['Complaint_Category'].apply(clean_category)
-                st.session_state['refund_df'] = df_mapped
+                df_mapped["Complaint_Category"] = df_mapped["Complaint_Category"].apply(clean_category)
+                st.session_state["refund_df_v2"] = df_mapped
                 st.success("Mapping confirmed and categories cleaned!")
 
-    if 'refund_df' in st.session_state:
-        df = st.session_state['refund_df']
+    if "refund_df_v2" in st.session_state:
+        df = st.session_state["refund_df_v2"]
 
         st.subheader("Overview")
-        col1, col2, col3 = st.columns(3)
-        col1.metric("Total Complaints", len(df))
-        col2.metric("Total Refund Demanded", f"Rs {df['requested_refund_amount'].sum():,.0f}")
-        col3.metric("With Image Evidence", df['Complaint_Media'].notna().sum())
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Total Complaints", len(df))
+        c2.metric("Total Refund Demanded", f"₹ {df['requested_refund_amount'].sum():,.0f}")
+        c3.metric("With Image Evidence", df["Complaint_Media"].notna().sum())
 
-        cat_counts = df['Complaint_Category'].value_counts().reset_index()
-        cat_counts.columns = ['Category', 'Count']
-        fig = px.pie(
-            values=cat_counts['Count'],
-            names=cat_counts['Category'],
-            title='Complaints by Category'
-        )
+        cat_counts = df["Complaint_Category"].value_counts().reset_index()
+        cat_counts.columns = ["Category", "Count"]
+        fig = px.pie(values=cat_counts["Count"], names=cat_counts["Category"],
+                     title="Complaints by Category")
         st.plotly_chart(fig, use_container_width=True)
 
-        st.subheader("Run AI Refund Decisions")
+        st.subheader("Run AI Refund Decisions (V2)")
         max_rows = st.slider(
-            "How many complaints to analyze?",
-            min_value=5,
-            max_value=min(50, len(df)),
-            value=20,
-            step=5,
-            key="refund_slider"
+            "How many complaints to analyse?",
+            min_value=5, max_value=min(50, len(df)), value=20, step=5,
+            key="refund_slider_v2",
         )
 
-        if st.button("Run AI Analysis", type="primary", key="run_refund_ai"):
+        if st.button("Run AI Analysis (V2)", type="primary", key="run_refund_v2"):
             sample = df.head(max_rows).copy()
             results = []
             progress = st.progress(0)
             status_text = st.empty()
 
-            for i, (idx, row) in enumerate(sample.iterrows()):
-                status_text.text(f"Analyzing complaint {i+1} of {max_rows}...")
-                analysis = analyze_refund(
-                    str(row['Complaint']),
-                    str(row['Complaint_Category']),
-                    str(row['complaint_item_names']),
-                    row['requested_refund_amount'],
-                    str(row.get('Complaint_Media', ''))
+            for i, (_, row) in enumerate(sample.iterrows()):
+                status_text.text(
+                    f"Analysing complaint {i + 1} of {max_rows} "
+                    f"(vision + policy + LLM)..."
+                )
+                img = str(row.get("Complaint_Media", ""))
+                analysis = analyze_refund_v2(
+                    str(row["Complaint"]),
+                    str(row["Complaint_Category"]),
+                    str(row["complaint_item_names"]),
+                    float(row["requested_refund_amount"]),
+                    img if img.startswith("http") else None,
                 )
                 results.append({
-                    'Complaint': row['Complaint'],
-                    'Category': row['Complaint_Category'],
-                    'Items': row['complaint_item_names'].split('|')[-1].strip() if '|' in str(row['complaint_item_names']) else row['complaint_item_names'],
-                    'Refund Demanded (Rs)': row['requested_refund_amount'],
-                    'Has Image': 'Yes' if str(row.get('Complaint_Media', '')).startswith('http') else 'No',
-                    'AI Decision': analysis['refund_decision'],
-                    'AI Recommended Amount (Rs)': analysis['refund_amount'],
-                    'Confidence': analysis['confidence'],
-                    'Reasoning': analysis['reasoning'],
-                    'Suggested Reply': analysis['suggested_reply']
+                    "Complaint":               row["Complaint"],
+                    "Category":                row["Complaint_Category"],
+                    "Refund Demanded (₹)":     row["requested_refund_amount"],
+                    "Image":                   "Yes" if img.startswith("http") else "No",
+                    "Vision Verdict":          analysis["vision_verdict"],
+                    "Policy Applied":          analysis["policy_applied"],
+                    "AI Decision":             analysis["refund_decision"],
+                    "AI Amount (₹)":           analysis["refund_amount"],
+                    "% of Demanded":           f"{analysis['percentage_applied']}%",
+                    "Escalated":               "Yes" if analysis["escalate"] else "No",
+                    "Confidence":              analysis["confidence"],
+                    "Total Latency (ms)":      analysis["latency_total_ms"],
+                    "Reasoning":               analysis["reasoning"],
+                    "Suggested Reply":         analysis["suggested_reply"],
                 })
                 progress.progress((i + 1) / max_rows)
 
             status_text.text("Analysis complete!")
             results_df = pd.DataFrame(results)
-            st.session_state['refund_results'] = results_df
+            st.session_state["refund_results_v2"] = results_df
 
-        if 'refund_results' in st.session_state:
-            results_df = st.session_state['refund_results']
+        if "refund_results_v2" in st.session_state:
+            results_df = st.session_state["refund_results_v2"]
 
             st.subheader("Results Summary")
-            col1, col2, col3, col4 = st.columns(4)
-            decision_counts = results_df['AI Decision'].value_counts()
-            col1.metric("Full Refund", decision_counts.get('Full Refund', 0))
-            col2.metric("Partial Refund", decision_counts.get('Partial Refund', 0))
-            col3.metric("No Refund", decision_counts.get('No Refund', 0))
-            savings = results_df['Refund Demanded (Rs)'].sum() - results_df['AI Recommended Amount (Rs)'].sum()
-            col4.metric("Total Savings", f"Rs {savings:,.0f}")
+            dc = results_df["AI Decision"].value_counts()
+            c1, c2, c3, c4, c5 = st.columns(5)
+            c1.metric("Full Refund",    dc.get("Full Refund", 0))
+            c2.metric("Partial Refund", dc.get("Partial Refund", 0))
+            c3.metric("No Refund",      dc.get("No Refund", 0))
+            c4.metric("Escalated",      dc.get("Escalate", 0))
+            savings = results_df["Refund Demanded (₹)"].sum() - results_df["AI Amount (₹)"].sum()
+            c5.metric("Total Savings",  f"₹ {savings:,.0f}")
+
+            avg_latency = results_df["Total Latency (ms)"].mean()
+            st.info(f"⏱️ Average end-to-end latency: **{avg_latency:.0f} ms** per complaint")
+
+            # Vision verdict breakdown
+            vc = results_df["Vision Verdict"].value_counts().reset_index()
+            vc.columns = ["Verdict", "Count"]
+            fig_v = px.bar(vc, x="Verdict", y="Count", title="Image Evidence Verdicts (Llama 4 Scout)",
+                           color="Verdict",
+                           color_discrete_map={
+                               "SUPPORTS_COMPLAINT": "#00CC96",
+                               "IRRELEVANT":         "#EF553B",
+                               "UNCLEAR":            "#FFA15A",
+                               "NO_IMAGE":           "#636EFA",
+                               "UNVERIFIABLE":       "#AB63FA",
+                           })
+            st.plotly_chart(fig_v, use_container_width=True)
 
             fig2 = px.pie(
-                values=decision_counts.values,
-                names=decision_counts.index,
-                title='AI Refund Decision Breakdown',
+                values=dc.values, names=dc.index,
+                title="AI Refund Decision Breakdown",
                 color_discrete_map={
-                    'Full Refund': '#EF553B',
-                    'Partial Refund': '#FFA15A',
-                    'No Refund': '#00CC96'
-                }
+                    "Full Refund":    "#EF553B",
+                    "Partial Refund": "#FFA15A",
+                    "No Refund":      "#00CC96",
+                    "Escalate":       "#636EFA",
+                },
             )
             st.plotly_chart(fig2, use_container_width=True)
 
@@ -296,11 +484,11 @@ def show_module3():
             st.dataframe(results_df, use_container_width=True)
 
             output = io.BytesIO()
-            with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                results_df.to_excel(writer, index=False, sheet_name='Refund Decisions')
+            with pd.ExcelWriter(output, engine="openpyxl") as writer:
+                results_df.to_excel(writer, index=False, sheet_name="Refund Decisions V2")
             st.download_button(
-                label="Download Refund Decisions Excel",
+                label="Download Refund Decisions Excel (V2)",
                 data=output.getvalue(),
-                file_name="refund_decisions.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                file_name="refund_decisions_v2.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )

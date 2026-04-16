@@ -1,7 +1,7 @@
 import streamlit as st
 
 st.set_page_config(
-    page_title="FnB AI Intelligence Platform",
+    page_title="FnB AI Intelligence Platform | V2",
     page_icon="assets/logo.png" if False else "🍽️",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -49,8 +49,10 @@ with st.sidebar:
     """)
 
     st.divider()
-    st.caption("Powered by Groq + Llama 3")
-    st.caption("Version 1.0 | Testriq QA Lab")
+    st.caption("Powered by Groq + Llama 4 Scout (Vision) + Llama 3.3 70B")
+    st.caption("Version 2.0 | Testriq QA Lab")
+    st.divider()
+    st.caption("🔍 V2 changes: Real image verification via Llama 4 Scout · Deterministic refund policy layer · Latency tracking")
 
 # ── MAIN HEADER ──
 st.title("FnB AI Intelligence Platform")
